@@ -2,7 +2,7 @@
   "version": "2.17.0",
   "release_notes": "测试升级",
   "compatibility_from": [
-    "1.16.1"
+    "2.16.1"
   ],
   "previous_app_compatible": true,
   "architectures": {
@@ -10,7 +10,7 @@
       "image_id": "sha256:e0848440336a21ec88f413832eaf68be83a2532ec7a9211eac9c35d3c7300767",
       "reference": "leedarson/cartsbl:x86_64-v2.17.0",
       "archive": {
-        "path": "images/cartsbl_x86_64-v2.17.0.tar",
+        "path": "upgrade/images/cartsbl_x86_64-v2.17.0.tar",
         "size": 78031360,
         "sha256": "3ff501b4cafebb7c12b981d954fc51a0a4512ad6da09ff158c6620687cc63424"
       }

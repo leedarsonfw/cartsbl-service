@@ -1,0 +1,7 @@
+{
+  "branch": "feature/test_updata_branch",
+  "repo_url": "https://github.com/leedarsonfw/cartsbl-service.git",
+  "state_dir": "/var/lib/cartsbl-updater",
+  "socket_path": "/run/cartsbl-updater/updater.sock",
+  "public_key": "/etc/cartsbl-updater/release-public.pem"
+}

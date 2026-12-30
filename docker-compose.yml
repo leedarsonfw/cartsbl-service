@@ -23,7 +23,7 @@ services:
     command: ["sh /src/compose-data-init.sh"]
 
   chirpstack:
-    image: leedarson/cartsbl:${ARCH}-v2.16.5
+    image: leedarson/cartsbl:${ARCH}-v2.17.1
     user: "1000:1000"
     command: -c /etc/chirpstack
     restart: unless-stopped
@@ -32,7 +32,6 @@ services:
       # Per-DevEUI device-type overrides: one file per type, named after the type, one DevEUI per
       # line. Read-only — the UI only displays these names.
       - ./configuration/special_device_type:/etc/chirpstack/special_device_type:ro
-      - ./chirpstack:/usr/bin/chirpstack
       - ./data/chirpstack-backups:/var/lib/chirpstack/backups
       # Daily ChirpStack log files (logging.log_dir). Writable by the service — the report reads
       # them back to attach the service log, because the container cannot read its own docker log.
@@ -126,6 +125,7 @@ services:
       CHIRPSTACK_PORT: ${CHIRPSTACK_PORT}
     restart: unless-stopped
     user: "0:0"
+    group_add: ["1000"]
     network_mode: host
     cap_drop: [ALL]
     cap_add: [CHOWN]

@@ -11,18 +11,35 @@ services:
       - ./data/alertmanager-sync:/mnt-am
       - ./data/chirpstack-backups:/mnt-backups
       - ./data/system_ota:/mnt-ota
+      # Daily ChirpStack log files (logging.log_dir), read back by the daily report.
+      - ./data/chirpstack-logs:/mnt-logs
+      # MQTT 推送里报告下载链接落盘的 ZIP（[alerts].report_download_dir），同样需要 UID 1000 可写。
+      - ./data/report-downloads:/mnt-downloads
+      # ChirpStack (UID 1000) materializes the generated MQTT certificate set here, so the dir
+      # has to be writable by it — see compose-data-init.sh.
+      - ./configuration/mosquitto/config/certs:/mnt-certs
       - ./configuration/alertmanager:/src-am:ro
       - ./scripts/compose-data-init.sh:/src/compose-data-init.sh:ro
     command: ["sh /src/compose-data-init.sh"]
 
   chirpstack:
-    image: leedarson/cartsbl:${ARCH}-v2.17.0
+    image: leedarson/cartsbl:${ARCH}-v2.16.5
     user: "1000:1000"
     command: -c /etc/chirpstack
     restart: unless-stopped
     volumes:
       - ./configuration/chirpstack:/etc/chirpstack
+      # Per-DevEUI device-type overrides: one file per type, named after the type, one DevEUI per
+      # line. Read-only — the UI only displays these names.
+      - ./configuration/special_device_type:/etc/chirpstack/special_device_type:ro
+      - ./chirpstack:/usr/bin/chirpstack
       - ./data/chirpstack-backups:/var/lib/chirpstack/backups
+      # Daily ChirpStack log files (logging.log_dir). Writable by the service — the report reads
+      # them back to attach the service log, because the container cannot read its own docker log.
+      - ./data/chirpstack-logs:/var/lib/chirpstack/logs
+      # 设备状态 MQTT 推送里下载链接指向的报表 ZIP（CSV + 图表 + 日志）。
+      # 30 天后自动清理，见 [alerts].report_download_dir。
+      - ./data/report-downloads:/var/lib/chirpstack/report-downloads
       # Static rules for UI / copy when DB rules empty (read-only). Active file is written under ./data/prometheus-rules.
       - ./configuration/prometheus/alerts:/var/application/prometheus/config/alerts:ro
       # Writable sync dir: same bind mount must be attached to Prometheus as alerts-sync (docker-basic-compose).
@@ -31,6 +48,11 @@ services:
       - ./configuration/alertmanager:/var/application/alertmanager/config:ro
       - ./data/alertmanager-sync:/var/lib/chirpstack/alertmanager
       - ./data/system_ota:/data/system_ota
+      - cartsbl-updater-runtime:/run/cartsbl-updater:ro
+      # Writable target for the MQTT certificate set generated from Network Server > MQTT
+      # certificates. This is the SAME host dir the broker mounts as /mosquitto/config/certs,
+      # so what ChirpStack writes here is what the broker picks up.
+      - ./configuration/mosquitto/config/certs:/var/lib/chirpstack/mqtt-certs
       # Mount host sysfs so backup_s3 can read the host NIC MAC (not docker-assigned veth MACs).
       - /sys:/host/sys:ro
       # Mount host procfs so backup_s3 can read host default route (avoid container namespace).
@@ -49,18 +71,26 @@ services:
       basic-data-init:
         condition: service_completed_successfully
     environment:
-      - MQTT_BROKER_HOST=emqx
+      - MQTT_BROKER_HOST=host.docker.internal
       - MQTT_BROKER_PORT=${EMQX_PORT:-1883}
       - REDIS_HOST=redis
       - REDIS_PORT=${REDIS_PORT:-6379}
       - POSTGRESQL_HOST=postgres
+      - CHIRPSTACK_ANOMALY_WEBHOOK_URL=${CHIRPSTACK_ANOMALY_WEBHOOK_URL:-http://chirpstack:8080/api/alerts/anomaly-webhook}
+      - CHIRPSTACK_ALERTMANAGER_RELOAD_URL=${CHIRPSTACK_ALERTMANAGER_RELOAD_URL:-http://alertmanager:9093/-/reload}
       - CHIRPSTACK_PGDUMP_RUNNER_URL=http://host.docker.internal:8081/pg_dump
       - CHIRPSTACK_PGRESTORE_RUNNER_URL=http://host.docker.internal:8081/pg_restore
       # Host-provided primary NIC MAC for S3 prefix fallback (computed by run.sh).
       - CHIRPSTACK_PRIMARY_MAC=${CHIRPSTACK_PRIMARY_MAC:-}
+      # Optional extra SAN entries for the server certificate, comma separated. Nothing has to be
+      # set here: the UI pre-fills the address the browser reached this API on, which is the
+      # address MQTT clients dial. Use this only for addresses that request cannot reveal (an
+      # extra DNS name, a second NIC); "localhost" and "127.0.0.1" are always added.
+      - CHIRPSTACK_MQTT_SAN=${CHIRPSTACK_MQTT_SAN:-}
       # Host IANA timezone for backup display/schedule when DB timezone is unset (computed by run.sh).
       - CHIRPSTACK_HOST_TIMEZONE=${CHIRPSTACK_HOST_TIMEZONE:-Asia/Shanghai}
     # backup-runner now lives in the basic monitoring stack; reach it via the host.
+      - CHIRPSTACK_OPS_EXTENSION_FLAG=true
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -76,6 +106,46 @@ services:
         limits:
           cpus: '2'
           memory: 512M
+
+  # 随 docker compose up -d 默认启动，发布公钥须提前放好。
+  cartsbl-updater:
+    image: alpine:3.21
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        apk add --no-cache python3 git openssl ca-certificates docker-cli docker-cli-compose
+        mkdir -p /etc/cartsbl-updater
+        cp /mnt/cartsbl-updater/updater.py /mnt/cartsbl-updater/config.json /mnt/cartsbl-updater/release-public.pem /etc/cartsbl-updater/
+        chown -R 0:0 /etc/cartsbl-updater
+        chmod 755 /etc/cartsbl-updater
+        chmod 644 /etc/cartsbl-updater/updater.py /etc/cartsbl-updater/config.json /etc/cartsbl-updater/release-public.pem
+        exec python3 -B /etc/cartsbl-updater/updater.py --config /etc/cartsbl-updater/config.json
+    environment:
+      CARTSBL_REPO_DIR: ${CARTSBL_REPO_DIR:-${PWD}}
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+      CHIRPSTACK_PORT: ${CHIRPSTACK_PORT}
+    restart: unless-stopped
+    user: "0:0"
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Docker socket 等同宿主 root 权限，仅可信 updater 可挂载。
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 从部署目录启动，保持宿主/容器路径一致；仓库及父目录须 root 所有且不可被组/其他用户写入。
+      - ${CARTSBL_REPO_DIR:-${PWD}}:${CARTSBL_REPO_DIR:-${PWD}}
+      # snapshots 中的 Compose 路径由宿主 Docker daemon 解析，状态目录也必须同路径。
+      - /var/lib/cartsbl-updater:/var/lib/cartsbl-updater
+      - type: bind
+        source: ./configuration/updater
+        target: /mnt/cartsbl-updater
+        read_only: true
+        bind:
+          create_host_path: false
+      - cartsbl-updater-runtime:/run/cartsbl-updater
+      - /etc/localtime:/etc/localtime:ro
 
   chirpstack-gateway-bridge-basicstation-na:
     image: chirpstack/chirpstack-gateway-bridge:4
@@ -163,7 +233,7 @@ services:
       resources:
         limits:
           cpus: '1'
-          memory: 1024M
+          memory: 2048M
 
     networks:
       - monitor-net
@@ -171,11 +241,16 @@ services:
   emqx:
     image: eclipse-mosquitto:2
     restart: unless-stopped
+    # Run mosquitto under the watcher so a certificate set regenerated from the UI takes effect
+    # without a manual restart (mosquitto only reads its TLS files at startup).
+    entrypoint: ["/bin/sh", "/mosquitto/watcher/mosquitto-cert-watcher.sh"]
     ports:
       - "${EMQX_PORT:-1883}:1883"
+      - "${EMQX_TLS_PORT:-8883}:8883"
       - "${EMQX_WEBSOCKET_PORT:-1884}:1884"
     volumes:
       - ./configuration/mosquitto/config/:/mosquitto/config/
+      - ./scripts/mosquitto-cert-watcher.sh:/mosquitto/watcher/mosquitto-cert-watcher.sh:ro
     deploy:
       resources:
         limits:
@@ -190,6 +265,7 @@ networks:
     driver: bridge
 
 volumes:
+  cartsbl-updater-runtime:
   postgresqldata:
     driver_opts:
       o: "size=256M"

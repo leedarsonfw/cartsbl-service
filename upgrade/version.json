@@ -1,5 +1,5 @@
 {
-  "version": "2.17.1",
+  "version": "2.17.2",
   "release_notes": "增加在线升级接口及页面，修复升级和回滚流程",
   "compatibility_from": [
     "2.16.5",
@@ -8,12 +8,12 @@
   "previous_app_compatible": true,
   "architectures": {
     "amd64": {
-      "image_id": "sha256:600f101ea0db34014f301bffcaca15826a5bdb4674a9a663a86315097512d92b",
-      "reference": "leedarson/cartsbl:x86_64-v2.17.1",
+      "image_id": "sha256:8be81ee7d75e4b38c22b63cbb80df33b1f7417fd39ea5cc74561e9d450fa5883",
+      "reference": "leedarson/cartsbl:x86_64-v2.17.2",
       "archive": {
-        "path": "upgrade/images/cartsbl-x86_64-v2.17.1.tar",
-        "size": 25932800,
-        "sha256": "f1e452e7039c952365ee00345532bfff294be22e46c62287a2f718b4d5569ca1"
+        "path": "upgrade/images/cartsbl-x86_64-v2.17.2.tar",
+        "size": 26780672,
+        "sha256": "aee49c0469f8df9cbcdcb2f287a46ea54fa8e459c592dd30ed9edffc3cf5f753"
       }
     }
   }

@@ -23,7 +23,7 @@ services:
     command: ["sh /src/compose-data-init.sh"]
 
   chirpstack:
-    image: leedarson/cartsbl:${ARCH}-v2.17.1
+    image: leedarson/cartsbl:${ARCH}-v2.17.2
     user: "1000:1000"
     command: -c /etc/chirpstack
     restart: unless-stopped

@@ -128,8 +128,7 @@ services:
     user: "0:0"
     group_add: ["1000"]
     network_mode: host
-    cap_drop: [ALL]
-    cap_add: [CHOWN]
+    cap_add: [CHOWN, SETUID, SETGID]
     security_opt:
       - no-new-privileges:true
     volumes:

@@ -249,26 +249,30 @@ class Updater:
         require(Path(labels.get('com.docker.compose.project.working_dir', '')).resolve() == self.service, 'container project directory mismatch')
         return info
 
-    def check_health(self):
-        url = urllib.parse.urlsplit(self.cfg['health_url'])
-        read_url(urllib.parse.urlunsplit((url.scheme, url.netloc, '/', '', '')), 16384)
+    def health_version(self):
+        data = json.loads(read_url(self.cfg['health_url'], 16384))
+        version(data.get('version'))
+        return data['version']
 
     def verify_current(self):
+        config = self.rendered(self.service / COMPOSE, self.service / '.env')
+        ref = config['services']['chirpstack'].get('image', '')
+        match = re.fullmatch(r'leedarson/cartsbl:' + TAG_ARCH[architecture()] + r'-v(.+)', ref)
+        require(match is not None, 'Compose image has no verifiable version tag')
+        actual = match[1]
+        version(actual)
+        require(actual != '0.0.0', 'placeholder runtime version rejected')
         info = self.identity()
-        image = json.loads(self.run(['docker', 'image', 'inspect', info['Image']]))[0]
-        require(image['Id'] == info['Image'], 'running image identity mismatch')
-        tags = image.get('RepoTags') or []
-        ref = info['Config']['Image']
-        refs = [ref] if ref in tags else tags
-        versions = set()
-        for ref in refs:
-            match = re.fullmatch(r'leedarson/cartsbl:' + TAG_ARCH[architecture()] + r'-v(.+)', ref)
-            if match:
-                version(match[1])
-                require(match[1] != '0.0.0', 'placeholder runtime version rejected')
-                versions.add(match[1])
-        require(len(versions) == 1, 'running image version missing or ambiguous')
-        return versions.pop()
+        known = self.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', ref])
+        if known != info['Image']:
+            pinned = self.home / 'runtime-identity.json'
+            require(pinned.is_file(), 'Compose image does not match running image')
+            saved = json.loads(pinned.read_text())
+            require(saved['image_id'] == info['Image'], 'saved image does not match running image')
+            version(saved['version'])
+            require(self.health_version() == saved['version'], 'runtime version mismatch')
+            return saved['version']
+        return actual
 
     def verify_signature(self, data, signature):
         with tempfile.TemporaryDirectory(dir=self.home) as directory:
@@ -365,17 +369,9 @@ class Updater:
                 for path in sorted(target.rglob('*'), key=lambda p: len(p.parts), reverse=True):
                     if not (source / path.relative_to(target)).exists():
                         path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
-                for path in [source, *source.rglob('*')]:
-                    destination = target / path.relative_to(source)
-                    exists = destination.exists()
-                    if path.is_dir():
-                        destination.mkdir(exist_ok=True)
-                    else:
-                        shutil.copyfile(path, destination)
-                    if not exists:
-                        destination.chmod(stat.S_IMODE(path.stat().st_mode))
+                shutil.copytree(source, target, dirs_exist_ok=True)
             elif source.is_file():
-                shutil.copyfile(source, target)
+                shutil.copy2(source, target)
             elif target.exists() and name == 'scripts':
                 shutil.rmtree(target)
 
@@ -413,7 +409,6 @@ class Updater:
         config = json.loads(self.compose(compose, env, ['config', '--format', 'json']))
         service = config['services']['chirpstack']
         require(not any(k in service for k in ('build', 'develop', 'post_start', 'pre_stop', 'provider', 'extends')), 'unsupported chirpstack hooks/build/provider')
-        require(not any(mount['target'] in ('/usr', '/usr/bin', '/usr/bin/chirpstack') for mount in service.get('volumes', [])), 'application program override mount rejected')
         require(not service.get('env_file') and not config.get('include'), 'external compose inputs unsupported')
         require(not config.get('configs') and not config.get('secrets'), 'external configs/secrets unsupported')
         return config
@@ -487,8 +482,7 @@ class Updater:
     def wait_healthy(self, image_id, expected_version):
         for attempt in range(30):
             try:
-                require(self.identity()['Image'] == image_id and self.verify_current() == expected_version, 'health image/version mismatch')
-                self.check_health()
+                require(self.identity()['Image'] == image_id and self.health_version() == expected_version, 'health image/version mismatch')
                 return
             except Exception:
                 if attempt == 29:
@@ -548,15 +542,12 @@ class Updater:
         except Exception as exc:
             error = str(exc)
             self.state.update(can_upgrade=False, error=error, block_reason='升级失败，需检查任务记录')
-            restore_error = None
             if pulled and snap:
                 try:
                     self.restore_snapshot(snap)
-                except Exception as restore_exc:
-                    restore_error = str(restore_exc)
-                    if not changed:
-                        self.event('done', '配置恢复失败，必须人工处理快照及 Git 状态：' + restore_error, status='needs_attention', error=error)
-                        return
+                except Exception:
+                    self.event('done', '配置恢复失败，必须人工处理快照及 Git 状态', status='needs_attention', error=error)
+                    return
             if changed and snap and old_info:
                 try:
                     self.event('rollback', '恢复旧配置与镜像；不进行数据库恢复')
@@ -566,10 +557,7 @@ class Updater:
                     self.wait_healthy(old_info['Image'], old_version)
                     self.stack_healthy(old_config, snap / 'rollback.json', snap / '.env')
                     self.state['current_version'] = old_version
-                    if restore_error:
-                        self.event('done', '旧镜像已恢复，配置恢复失败需人工处理：' + restore_error, status='needs_attention', error=error)
-                    else:
-                        self.event('done', '升级失败，旧配置与镜像已恢复；Git 提交未回退，不回滚数据库', status='rolled_back', error=error)
+                    self.event('done', '升级失败，旧配置与镜像已恢复；Git 提交未回退，不回滚数据库', status='rolled_back', error=error)
                 except Exception:
                     self.state['current_version'] = None
                     self.event('done', '自动恢复失败，必须人工处理快照及运行状态', status='needs_attention', error=error)

@@ -22,6 +22,7 @@ services:
       - ./scripts/compose-data-init.sh:/src/compose-data-init.sh:ro
     command: ["sh /src/compose-data-init.sh"]
 
+
   chirpstack:
     image: leedarson/cartsbl:${ARCH}-v2.17.2
     user: "1000:1000"
